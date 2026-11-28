@@ -53,8 +53,6 @@
             "inputs": {
                 "inputFiles": [
                     "{GenSfM_1.outputMeshObj}",
-                    "{GenSfM_1.outputMeshMtl}",
-                    "{GenSfM_1.outputMeshTexture}",
                     "{GenSfM_1.outputMeshGlb}",
                     "{GenSfM_1.outputGaussianPly}",
                     "{GenSfM_1.outputSfMData}"
