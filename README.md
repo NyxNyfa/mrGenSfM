@@ -3,12 +3,11 @@
 <div align="center">
 
 [![Meshroom](https://img.shields.io/badge/Meshroom-2025.1.0%2B-blue.svg?logo=blender&logoColor=white)](https://github.com/alicevision/Meshroom)
-[![Python](https://img.shields.io/badge/Python-3.10%20%7C%203.11%20%7C%203.12-blue.svg?logo=python&logoColor=white)](https://www.python.org/)
-[![CUDA](https://img.shields.io/badge/CUDA-12.0%2B%20%7C%20RTX%204GB%2B-green.svg?logo=nvidia&logoColor=white)](https://developer.nvidia.com/cuda-toolkit)
+[![OS](https://img.shields.io/badge/OS-Windows%20Native%20%7C%20Linux%20Native-blue.svg)]()
+[![CUDA](https://img.shields.io/badge/NVIDIA%20GPU-4GB%20Low--VRAM%20%7C%2010GB%2B%20High--VRAM-green.svg?logo=nvidia&logoColor=white)](https://developer.nvidia.com/cuda-toolkit)
 [![License](https://img.shields.io/badge/License-MPL%202.0-brightgreen.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/Tests-9%2F9%20Passing-brightgreen.svg)]()
 
-**A single modular node that reconstructs complete watertight 3D models and 3D Gaussian Splats from just 2 to 4 uncalibrated photos with zero overlapping constraints.**
+**A single modular Meshroom node that reconstructs complete 360° textured 3D meshes, 3D Gaussian Splats, and camera poses from just 2 to 4 uncalibrated photos — natively on Windows and Linux with automatic OS detection and zero-compile setup.**
 
 </div>
 
@@ -16,146 +15,99 @@
 
 ## Overview
 
-`mrGenSfM` is an official-grade plugin for **[AliceVision Meshroom 2025.1.0+](https://github.com/alicevision/Meshroom)** that compresses the entire photogrammetry workflow into a single, highly-optimized node: **`GenSfM`**.
-
-Powered by native 3D Flow-Matching diffusion ([arXiv:2610.35522](https://arxiv.org/abs/2610.35522)), `GenSfM` replaces complex, fragile multi-node photogrammetry graphs (*FeatureExtraction $\rightarrow$ FeatureMatching $\rightarrow$ StructureFromMotion $\rightarrow$ PrepareDenseScene $\rightarrow$ DepthMap $\rightarrow$ Meshing $\rightarrow$ Texturing*) with an all-in-one generative pipeline:
+`mrGenSfM` is a self-contained plugin for **[AliceVision Meshroom 2025.1.0+](https://github.com/alicevision/Meshroom)** powered by 3D Flow-Matching diffusion ([GenSfM](https://arxiv.org/abs/2610.35522)). Instead of requiring 30–150+ sequential photos with >60% overlap, drop **2 to 4 random-angle object photos** into `CameraInit` and connect them to `GenSfM`:
 
 ```mermaid
 flowchart LR
-    CI["CameraInit\n(2-4 Random Photos)"] --> GSFM["GenSfM\n(Integrated AI RemBG + 3D Diffusion)"]
-    GSFM --> PUB["Publish_Outputs\n(3D Assets Export)"]
+    CI["CameraInit\n(2-4 Random Photos)"] --> GSFM["GenSfM\n(Auto OS Engine + AI RemBG + 3D Diffusion)"]
+    GSFM --> PUB["Publish_Outputs\n(OBJ / GLB / PLY / SfMData)"]
 ```
 
 ---
 
-## Why mrGenSfM?
+## Dual-OS Native GPU Architecture
 
-| Feature | Standard Photogrammetry Graph | mrGenSfM (`GenSfM` Node) |
-| :--- | :--- | :--- |
-| **Input Photos** | 30 – 150+ sequential photos | **Only 2 to 4 photos** |
-| **View Angles** | Strict high overlap (>60%) | **Random angles** ($90^\circ$–$180^\circ$ wide baseline) |
-| **Camera Calibration** | Strict camera sensor database match | **Fully automatic** (jointly solves poses & intrinsics) |
-| **Background Removal** | Requires manual masking / separate nodes | **Built-in AI Background Removal** (U2-Net / RemBG) |
-| **Pipeline Complexity** | 8 to 12 interconnected nodes | **1 Single Reconstruction Node** |
-| **Hardware Compatibility** | Requires workstation GPUs & large RAM | **Optimized for 4GB GPUs** (RTX 3050 Laptop / GTX 1650) |
-| **Output Assets** | Single OBJ or Alembic point cloud | **Textured OBJ+MTL+PNG, GLB, PLY, and SfMData** |
+`mrGenSfM` automatically detects your operating system (`sys.platform`) and selects the matching native GPU engine — there is **no manual execution backend dropdown** to configure:
+
+| Host OS | Engine Module | Rendering & Sparse 3D Backend | Pre-Installer (Optional) | First-Launch Behavior |
+| :--- | :--- | :--- | :--- | :--- |
+| **Windows 10/11** | `gensfm_core/engines/windows_engine.py` | Pure-PyTorch `SparseConv3d` + ModernGL WGL (**Zero WSL, Zero Docker, Zero `nvcc`, Zero MSVC**) | `setup_windows.bat` (`setup_windows.ps1` + `requirements-windows.txt`) | Automatically runs `setup_windows.ps1` if `venv/` is missing, and downloads `dotblue/GenSfm` (~5.8 GB) to `models/gensfm_full/` |
+| **Linux (Ubuntu/Debian/etc.)** | `gensfm_core/engines/linux_engine.py` | Auto-uses native `spconv` if installed, or seamlessly falls back to Pure-PyTorch `SparseConv3d` + ModernGL EGL (**Zero-Compile Guaranteed**) | `setup_linux.sh` (`requirements-linux.txt`) | Automatically runs `setup_linux.sh` if `venv/` is missing, and downloads `dotblue/GenSfm` (~5.8 GB) to `models/gensfm_full/` |
+
+### GPU VRAM Profiles (`gpuProfile`)
+
+`GenSfM` supports both workstation GPUs and 4GB laptop GPUs through a single `gpuProfile` parameter:
+
+- **`auto` (Default):** Automatically inspects your NVIDIA GPU VRAM:
+  - **$\ge$ 10 GB VRAM** $\rightarrow$ **`high_vram`** (full GPU-resident execution + CUDA FlexiCubes for maximum speed).
+  - **4–8 GB VRAM** (e.g., RTX 3050 Laptop 4GB) $\rightarrow$ **`low_vram`** (sequential Stage 1 $\leftrightarrow$ Stage 2 CPU-GPU offloading, chunked FP32 `SparseGroupNorm32`, CPU-offloaded FlexiCubes, and pinned-memory ModernGL texture baking).
+- **`high_vram`:** Force full GPU-resident mode ($\ge$ 10 GB VRAM).
+- **`low_vram`:** Force memory-saving sequential offload mode (4–8 GB VRAM).
 
 ---
 
-## Built-in Capabilities Inside `GenSfM`
+## Installation
 
-The `GenSfM` node encapsulates 5 automated stages within a single compute execution:
+### 1. Clone into Meshroom Plugins Folder
 
-1. **Integrated AI Background Removal:**
-   Automatically isolates the foreground object using deep learning segmentation (`u2net`) before reconstruction, removing background clutter without requiring external masking nodes.
-2. **Joint Camera Pose & Sparse Structure Estimation (Stage 1):**
-   Estimates relative camera positions, focal lengths, and sparse 3D point cloud landmarks directly from uncalibrated viewpoints.
-3. **Generative 3D Shape & Appearance Diffusion (Stage 2):**
-   Synthesizes continuous 3D geometric surfaces and photorealistic appearance representations using sparse latent flow matching.
-4. **Low-VRAM Sequential Offloading (4GB–8GB GPU Support):**
-   Utilizes sequential CPU $\leftrightarrow$ GPU layer offloading and CPU-offloaded FlexiCubes extraction to stay safely within **4.0 GB VRAM** (e.g. NVIDIA GeForce RTX 3050 Laptop GPU).
-5. **Multi-View 360° Texture Baking:**
-   Renders 100 orbital views around the generated appearance representation and bakes an unwrapped, seamless 1024x1024 UV texture atlas onto the polygon mesh.
+**Windows (PowerShell):**
+```powershell
+git clone https://github.com/<your-org>/mrGenSfM.git "D:\Meshroom\Meshroom-2025.1.0\plugins\mrGenSfM"
+```
+
+**Linux (Bash):**
+```bash
+git clone https://github.com/<your-org>/mrGenSfM.git "/path/to/Meshroom-2025.1.0/plugins/mrGenSfM"
+```
+
+> **Important (Windows):** Keep your Meshroom project (`.mg`) and input images in folder paths **without spaces** (e.g., `D:\Meshroom\projects\wagon.mg`).
+
+### 2. Environment Setup (Automatic or Pre-Install)
+
+- **For General Users (Zero-Step Auto-Install):** Simply open Meshroom, load `GenSfM`, and click **Start**. On the very first run, `mrGenSfM` automatically creates `plugins/mrGenSfM/venv` (Python 3.11), installs the OS-specific PyTorch CUDA binary wheels, and caches the pretrained model in `models/gensfm_full/`.
+- **For Power Users (Manual Pre-Install before opening Meshroom):**
+  - **Windows:** Double-click **`setup_windows.bat`** (or run `powershell -ExecutionPolicy Bypass -File setup_windows.ps1`).
+  - **Linux:** Run `chmod +x setup_linux.sh && ./setup_linux.sh` (ensure headless EGL is present: `sudo apt-get install -y libegl1 libgl1`).
+- **For Developers on Windows testing the Linux Engine (Optional WSL2):**
+  - Run **`setup_wsl_dev.bat`** to bootstrap `setup_linux.sh` inside WSL2 Ubuntu for cross-OS development & testing. (Regular Windows users do **not** need WSL.)
+
+---
+
+## Quickstart in Meshroom 2025.1.0
+
+1. Launch **Meshroom 2025.1.0**.
+2. Go to **File $\rightarrow$ New Pipeline $\rightarrow$ GenSfM** (or open `plugins/mrGenSfM/meshroom/GenSfM.mg`).
+3. Save the project to a path without spaces (**File $\rightarrow$ Save As**).
+4. Drag & drop **2 to 4 photos** of an object into the **Image Gallery**.
+5. Click **Start**.
+6. **Double-click** the `GenSfM` node to inspect the reconstructed 3D textured mesh, Gaussian splats, and camera poses in the **3D Viewer**.
 
 ---
 
 ## Output Assets
 
-Every execution directly populates your destination folder (via `Publish_Outputs`) with production-ready assets:
-
-* **Textured Wavefront Mesh (`mesh.obj` + `mesh.mtl` + `mesh_texture.png`):**
-  Full diffuse texture atlas, immediately viewable in Meshroom's native Qt3D 3D Viewer.
-* **glTF 2.0 Binary Mesh (`mesh.glb`):**
-  Standard Y-up coordinate asset with embedded PBR materials for Blender, Unreal Engine, and Unity.
-* **3D Gaussian Splats (`gaussian.ply`):**
-  Complete 3D Gaussian Splatting point cloud with spherical harmonics colors, fully compatible with `mrGSplat` and web viewers.
-* **AliceVision SfMData (`sfmData.abc`):**
-  Alembic camera poses and sparse landmarks for downstream nodes or camera tracking.
-
----
-
-## Installation & Registration
-
-### 1. Register in Meshroom (Windows)
-Run the automated registration script in PowerShell:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File "D:\Meshroom\mrGenSfM\scripts\register_plugin_windows.ps1"
-```
-
-Or configure via environment variable:
-```powershell
-[System.Environment]::SetEnvironmentVariable('MESHROOM_PLUGINS_PATH', 'D:\Meshroom\mrGenSfM', 'User')
-```
-
-### 2. Environment Configuration
-Copy the configuration template:
-```powershell
-Copy-Item "D:\Meshroom\mrGenSfM\.env.example" "D:\Meshroom\mrGenSfM\.env"
-```
-
-### 3. Setup WSL2 GPU Environment (Ubuntu)
-For local GPU execution on Windows:
-```bash
-wsl bash /mnt/d/Meshroom/mrGenSfM/docker/wsl_setup_gensfm.sh /mnt/d/Meshroom/GenSfm
-```
-
----
-
-## Quickstart Guide
-
-1. Launch Meshroom 2025.1.0 (`Meshroom.exe`).
-2. Go to **File $\rightarrow$ New Pipeline $\rightarrow$ genSfm** (or open [`mrGenSfM_Project.mg`](file:///D:/Meshroom/mrGenSfM_Project.mg)).
-3. Drag **2 to 4 photos** of any object into the **Image Gallery**.
-4. Click **Start** (or run `meshroom_compute.exe`).
-5. Double-click the **`GenSfM`** node to view the textured 3D mesh, camera poses, and Gaussian splats in the **3D Viewer**.
+Every execution generates complete Meshroom & 3D DCC assets:
+- **`mesh.obj` + `mesh.mtl` + `mesh_texture.png`:** Watertight textured mesh in AliceVision coordinates (1024×1024 UV atlas).
+- **`mesh.glb`:** glTF 2.0 binary PBR mesh (Y-up) for Blender, Unreal Engine, and Unity.
+- **`gaussian.ply`:** 3D Gaussian Splatting point cloud.
+- **`sfmData.abc` / `sfmData.sfm` / `sfmDataDense.abc`:** Recovered camera poses, intrinsics, and optional 24 orbital synthetic views for downstream AliceVision MVS nodes.
 
 ---
 
 ## Node Reference: `GenSfM`
 
-### Key Parameters
-* `input`: Input SfMData connection from `CameraInit` or `RemBG.outputSfm`.
-* `inputMasks`: Path to external masks folder when using `RemBG.outputMasks`.
-* `maskingStrategy`: `auto_rembg` (*Default*, automatic U2-Net segmentation), `existing_alpha` (pre-cut PNGs), or `external_masks` (integrated with `mrRemBG`).
-* `executionBackend`: `local_wsl_gpu` (*Default*, native local GPU via WSL2), `local_docker`, or `cloud_api`.
-* `lowVramMode`: `True` (*Default*, enables CPU-GPU offloading for 4GB–8GB GPUs).
-* `optimizeTexture`: `True` (*Default*, enables native neural multi-view texture optimization for crisp, sharp UV maps. If unchecked, uses fast draft inpainting).
-* `seed`: Random seed for deterministic generation (default: `1`).
-* `steps`: Flow-matching denoising steps (default: `25`).
-
-### Official Pipeline Templates
-1. **`GenSfM.mg`**: Standard all-in-one AI reconstruction (`CameraInit` $\rightarrow$ `GenSfM` $\rightarrow$ `Publish`).
-2. **`GenSfM_RemBG.mg`**: Modular pipeline chained with `mrRemBG` (`CameraInit` $\rightarrow$ `RemBG` $\rightarrow$ `GenSfM` $\rightarrow$ `Publish`).
-
-### Output Attributes
-Streamlined into **5 Primary Outputs** directly visible on the node canvas, with 8 auxiliary files available under Advanced mode:
-* **Primary Pins:**
-  * `outputMeshObj`: Primary textured 3D mesh (`mesh.obj`) for Meshroom 3D Viewer.
-  * `outputSfMData`: AliceVision camera intrinsics & recovered poses (`sfmData.abc`).
-  * `outputMeshGlb`: Standalone binary glTF 2.0 with embedded texture (`mesh.glb`).
-  * `outputGaussianPly`: 3D Gaussian Splats point cloud (`gaussian.ply`).
-  * `outputSfMDataDense`: Enriched multi-view Alembic (`sfmDataDense.abc`) for MVS pipelines.
-* **Advanced / Inspection Pins (`advanced=True`):**
-  * `outputMeshMtl` (`mesh.mtl`), `outputMeshTexture` (`mesh_texture.png`), `outputCamerasJson` (`cameras.json`), `outputMaskedInputs` (`input-rgba-*.png`), `outputReprojections` (`reprojection-*.png`), `outputSfMDataJson` (`sfmData.sfm`), `outputReprojectionByView`, `outputMaskByView`.
-
----
-
-## Verification & Testing
-
-Verify plugin integrity and compatibility:
-
-```bash
-python D:/Meshroom/mrGenSfM/tests/test_plugin_pipeline.py
-```
-```text
-Ran 9 tests in 0.518s
-
-OK
-```
+| Parameter | Default | Description |
+| :--- | :--- | :--- |
+| `input` | *(connected)* | `CameraInit.output` (`.sfm` / `.abc`) or image folder with 2–4 photos |
+| `maskingStrategy` | `auto_rembg` | `auto_rembg` (built-in U2-Net), `existing_alpha`, `external_masks`, `auto_birefnet`, `auto_grabcut` |
+| `viewSelectionMode` | `all_up_to_4` | `all_up_to_4`, `manual_indices`, `auto_diverse`, `uniform_spread` |
+| `gpuProfile` | `auto` | `auto` (detects VRAM $\ge$ 10GB vs 4–8GB), `high_vram`, or `low_vram` |
+| `steps` | `25` | Flow-matching denoising steps (`10`–`100`) |
+| `optimizeTexture` | `True` | `True` = HQ 100-view ModernGL neural baking; `False` = Fast projection (~5s) |
+| `generateSyntheticViews` | `24` | Orbital synthetic views exported to `sfmDataDense.abc` (`0` = disabled) |
 
 ---
 
 ## License
 
-Released under the **Mozilla Public License 2.0 (MPL-2.0)** in compliance with AliceVision Meshroom guidelines.
+Plugin wrapper and native OS engines are licensed under **MPL-2.0** ([LICENSE](LICENSE)). Vendored `trellis` inference modules under `gensfm_native/trellis/` retain their upstream **MIT License** ([THIRD_PARTY_LICENSES.md](gensfm_native/THIRD_PARTY_LICENSES.md)).

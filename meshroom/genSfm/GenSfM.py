@@ -1,6 +1,5 @@
 __version__ = "1.0"
 
-import os
 from meshroom.core import desc
 from meshroom.core.utils import VERBOSE_LEVEL
 
@@ -10,11 +9,8 @@ class GenSfM(desc.Node):
     Sparse Random-View AI Initialization & 3D Reconstruction Node (`GenSfM`)
     for AliceVision Meshroom 2025.1.0+.
 
-    Transforms Meshroom's input requirement from 30-150+ sequential high-overlap photos
-    down to just 2 to 4 uncalibrated sparse photos from random viewpoints.
-    Simultaneously recovers 3D camera poses & intrinsics (`sfmData.abc` / `cameras.json`),
-    complete 3D textured geometry (`mesh.obj` / `mesh.glb`), 3D Gaussian Splats (`gaussian.ply`),
-    and optional dense synthetic multi-view renders (`sfmDataDense.abc`) for downstream AliceVision nodes.
+    Automatically uses the native GPU engine for your operating system (Windows or Linux),
+    with automatic first-launch setup and support for both Low-VRAM (4-8 GB) and High-VRAM (>=10 GB) GPUs.
     """
 
     gpu = desc.Level.INTENSIVE
@@ -23,15 +19,13 @@ class GenSfM(desc.Node):
     documentation = """
 Sparse Random-View AI Initialization & 3D Reconstruction Node (`GenSfM`) for AliceVision Meshroom.
 
-### Transforming Meshroom Input to 2–4 Random Photos (Dual-Branch Hybrid Architecture)
-Standard Meshroom pipelines require 30–150+ sequential photos with >60% overlap. With `GenSfM`, you only need **2 to 4 uncalibrated photos of an object from random angles**:
+### All-in-One 2-to-4 Photo 3D Reconstruction (Native Windows & Linux GPU)
+Standard photogrammetry requires 30-150+ sequential photos with >60% overlap. With `GenSfM`, you only need **2 to 4 uncalibrated photos of an object from random angles**:
 1. Drop 2 to 4 random photos of an object into **Meshroom** (`CameraInit`).
-2. Connect `CameraInit.output` to `GenSfM.input` (or open the **`genSfmHybrid`** pipeline template).
-3. `GenSfM` simultaneously feeds two active branches on the same canvas:
-   - **Fast Branch (Direct AI Polish)**: Connects `outputSfMData` (`sfmData.abc`) and `outputMeshObj` (`mesh.obj`) directly to `PrepareDenseScene_Fast` + `MeshFiltering_Fast` -> `Texturing_Fast` for rapid multi-band 4K texturing.
-   - **Dense Branch (Sparse-to-Dense MVS Photogrammetry)**: With `generateSyntheticViews=24` (default), `GenSfM` renders 24 orbital 360-deg multi-elevation synthetic views into `outputSfMDataDense` (`sfmDataDense.abc`) to feed classic AliceVision MVS (`PrepareDenseScene_Dense` -> `DepthMap_Dense` -> `DepthMapFilter_Dense` -> `Meshing_Dense` -> `MeshFiltering_Dense` -> `Texturing_Dense`).
+2. Connect `CameraInit.output` to `GenSfM.input` (or open **File -> New Pipeline -> GenSfM**).
+3. `GenSfM` automatically detects your OS (**Windows Native** or **Linux Native**) and GPU VRAM (**High-VRAM >=10 GB** or **Low-VRAM 4-8 GB**), removes backgrounds, solves camera poses, and generates a complete 360-degree textured mesh (`mesh.obj` / `mesh.glb`), 3D Gaussian Splats (`gaussian.ply`), and AliceVision SfMData (`sfmData.abc` / `sfmDataDense.abc`).
 4. **How to View 3D Results in Meshroom Viewport**:
-   - Meshroom does not auto-load 3D meshes into GPU memory on project open. **Double-click** `GenSfM_1`, `Texturing_Fast`, or `Texturing_Dense` in the Graph Editor (or click the **Eye icon** on the node) to display the textured 3D mesh and camera frustums in the **3D Viewer**.
+   - **Double-click** the `GenSfM` node in the Graph Editor (or click the **Eye icon**) to display the textured 3D mesh and camera frustums in the **3D Viewer**.
 """
 
     inputs = [
@@ -51,7 +45,7 @@ Standard Meshroom pipelines require 30–150+ sequential photos with >60% overla
             name="maskingStrategy",
             label="Masking Strategy",
             description="Foreground segmentation strategy for isolating the target object (RGBA):\n"
-                        " - auto_rembg: Automatic background removal (--remove-background rembg / smart fallback).\n"
+                        " - auto_rembg: Automatic background removal (U2-Net / RemBG).\n"
                         " - existing_alpha: Use existing PNG alpha channel.\n"
                         " - external_masks: Combine RGB from CameraInit with masks from inputMasks (mrSegmentation).\n"
                         " - auto_birefnet: High-precision local matting reusing BiRefNet from mrSegmentation if installed.\n"
@@ -92,134 +86,65 @@ Standard Meshroom pipelines require 30–150+ sequential photos with >60% overla
             value="0,1,2,3",
         ),
         desc.ChoiceParam(
-            name="executionBackend",
-            label="Execution Backend",
-            description="Hardware execution backend for GenSfM:\n"
-                        " - local_wsl_gpu: Execute natively on local NVIDIA GPU inside WSL2 Ubuntu (with Low-VRAM offloading).\n"
-                        " - local_docker: Execute inside Linux CUDA 12.8 Docker container (WSL2 backend).\n"
-                        " - local_venv: Execute directly in local Python virtual environment.",
-            value="local_wsl_gpu",
-            values=["local_wsl_gpu", "local_docker", "local_venv", "cloud_api"],
+            name="gpuProfile",
+            label="GPU Profile",
+            description="VRAM optimization profile for your NVIDIA GPU (OS engine is auto-detected):\n"
+                        " - auto: Automatically selects high_vram if VRAM >= 10 GB, otherwise low_vram (4-8 GB).\n"
+                        " - high_vram: Full GPU-resident execution + CUDA FlexiCubes for maximum speed (>= 10 GB VRAM).\n"
+                        " - low_vram: Sequential CPU-GPU offloading + chunked GroupNorm + CPU FlexiCubes (4-8 GB VRAM).",
+            value="auto",
+            values=["auto", "high_vram", "low_vram"],
             exclusive=True,
-            invalidate=False,
-        ),
-        desc.ChoiceParam(
-            name="engineType",
-            label="Reconstruction Engine",
-            description="Select the 3D reconstruction engine:\n"
-                        " - gensfm_diffusion: Native 3D Diffusion (dotb1ue/GenSfm) for joint 3D shape, appearance & pose.",
-            value="gensfm_diffusion",
-            values=["gensfm_diffusion", "llm_guided_sfm"],
-            exclusive=True,
-            advanced=True,
-        ),
-        desc.ChoiceParam(
-            name="aiProvider",
-            label="AI Provider",
-            description="AI API provider (optional/advanced).",
-            value="gemini",
-            values=[
-                "gemini",
-                "openai",
-                "anthropic",
-                "custom_server",
-                "huggingface",
-                "fal_ai",
-                "replicate",
-            ],
-            exclusive=True,
-            advanced=True,
-            invalidate=False,
-        ),
-        desc.StringParam(
-            name="aiModelName",
-            label="AI Model Name",
-            description="Model identifier for legacy provider.",
-            value="gemini-3.8-flash",
-            advanced=True,
-            invalidate=False,
-        ),
-        desc.BoolParam(
-            name="lowVramMode",
-            label="Low-VRAM Mode",
-            description="Enable FP16 precision, expandable CUDA segments, and sequential Stage 1 / Stage 2 CPU-GPU offloading for laptops with 4GB-8GB VRAM.",
-            value=True,
             invalidate=False,
         ),
         desc.IntParam(
             name="seed",
             label="Random Seed",
-            description="Random seed for Stage 1 & Stage 2 diffusion denoising (--seed, range 0 - 2147483647).",
+            description="Random seed for Stage 1 & Stage 2 diffusion denoising (range 0 - 2147483647).",
             value=1,
             range=(0, 2147483647, 1),
         ),
         desc.IntParam(
             name="steps",
             label="Denoising Steps",
-            description="Number of flow-matching denoising steps for Stage 1 and Stage 2 (--steps, range 10 - 100).",
+            description="Number of flow-matching denoising steps for Stage 1 and Stage 2 (range 10 - 100).",
             value=25,
             range=(10, 100, 1),
         ),
         desc.BoolParam(
             name="optimizeTexture",
             label="Optimize Texture (HQ)",
-            description="Enable full multi-view neural optimization (mode='opt') for sharp, seamless, photorealistic textures.\n"
-                        " - Checked (Default): Multi-view neural optimization across 100 orbital views for production-quality textures.\n"
-                        " - Unchecked: Fast draft texture rasterization (mode='fast') for rapid prototyping (~5 secs).",
+            description="Enable full multi-view neural optimization for sharp, seamless, photorealistic textures.\n"
+                        " - Checked (Default): 100-view orbital ModernGL neural texture optimization.\n"
+                        " - Unchecked: Fast draft texture projection (~5 secs).",
             value=True,
         ),
         desc.IntParam(
             name="generateSyntheticViews",
             label="Generate Synthetic Views",
             description="Number of dense synthetic 360-deg orbital multi-view images to render from the reconstructed 3D model "
-                        "(default 24 = renders 24 multi-elevation views at 15, 32, -8 deg into sfmDataDense.abc for Dense MVS; "
-                        "0 = disabled / keep only 2-4 sparse views).",
+                        "(default 24 -> sfmDataDense.abc for Dense MVS; 0 = disabled).",
             value=24,
             range=(0, 72, 4),
         ),
         desc.StringParam(
-            name="cloudEndpoint",
-            label="Cloud Endpoint URL",
-            description="Cloud AI inference server URL (falls back to config.json or GENSFM_CLOUD_URL / GENSFM_DEFAULT_ENDPOINT).",
-            value="",
-            advanced=True,
-            invalidate=False,
-        ),
-        desc.StringParam(
-            name="cloudApiKey",
-            label="Cloud API Key",
-            description="Optional Cloud API key override (falls back to GENSFM_API_KEY / GEMINI_API_KEY in .env so secrets are never stored in .mg files).",
-            value="",
-            advanced=True,
-            invalidate=False,
-        ),
-        desc.IntParam(
-            name="cloudTimeoutSec",
-            label="Cloud Timeout",
-            description="Request timeout in seconds for Cloud AI inference.",
-            value=300,
-            range=(10, 3600, 10),
-            advanced=True,
-            invalidate=False,
-        ),
-        desc.StringParam(
             name="pretrainedModel",
             label="Pretrained Model",
-            description="Hugging Face repository ID or local path for local_docker / local_venv / local_wsl_gpu (--pretrained).",
+            description="Hugging Face repository ID or local model directory (auto-downloaded to models/gensfm_full on first launch).",
             value="dotblue/GenSfm",
             advanced=True,
         ),
         desc.File(
             name="stage1Checkpoint",
             label="Stage 1 Checkpoint",
-            description="Optional custom Stage 1 checkpoint path (--stage1 on dotb1ue/GenSfm).",
+            description="Optional custom Stage 1 checkpoint path.",
             value="",
             advanced=True,
         ),
         desc.File(
             name="stage2Checkpoint",
             label="Stage 2 Checkpoint",
-            description="Optional custom Stage 2 checkpoint path (--stage2 on dotb1ue/GenSfm).",
+            description="Optional custom Stage 2 checkpoint path.",
             value="",
             advanced=True,
         ),
@@ -377,22 +302,15 @@ Standard Meshroom pipelines require 30–150+ sequential photos with >60% overla
             config = GenSfMRunnerConfig(
                 input_path=str(input_val),
                 output_dir=str(output_dir),
-                engine_type=str(chunk.node.engineType.value),
-                execution_mode=str(chunk.node.executionBackend.value),
-                ai_provider=str(chunk.node.aiProvider.value),
-                ai_model_name=str(chunk.node.aiModelName.value),
+                gpu_profile=str(chunk.node.gpuProfile.value),
                 masking_mode=str(chunk.node.maskingStrategy.value),
                 input_masks_folder=str(chunk.node.inputMasks.value or ""),
                 view_selection_mode=str(chunk.node.viewSelectionMode.value),
                 selected_view_indices=str(chunk.node.selectedIndices.value),
-                low_vram_mode=bool(chunk.node.lowVramMode.value),
                 seed=int(chunk.node.seed.value),
                 steps=int(chunk.node.steps.value),
                 optimize_texture=bool(chunk.node.optimizeTexture.value),
                 generate_synthetic_views=int(chunk.node.generateSyntheticViews.value),
-                cloud_endpoint_url=str(chunk.node.cloudEndpoint.value or ""),
-                cloud_api_key=str(chunk.node.cloudApiKey.value or ""),
-                cloud_timeout_sec=int(chunk.node.cloudTimeoutSec.value),
                 pretrained_model=str(chunk.node.pretrainedModel.value or "dotblue/GenSfm"),
                 stage1_checkpoint=str(chunk.node.stage1Checkpoint.value or ""),
                 stage2_checkpoint=str(chunk.node.stage2Checkpoint.value or ""),
@@ -401,9 +319,8 @@ Standard Meshroom pipelines require 30–150+ sequential photos with >60% overla
             )
 
             chunk.logger.info(
-                f"Starting mrGenSfM: engine={config.engine_type}, backend={config.execution_mode}, "
-                f"provider={config.ai_provider}, masking={config.masking_mode}, "
-                f"synthetic_views={config.generate_synthetic_views}, low_vram={config.low_vram_mode}"
+                f"Starting mrGenSfM: os={sys.platform}, gpuProfile={config.gpu_profile}, "
+                f"masking={config.masking_mode}, optimize_texture={config.optimize_texture}, steps={config.steps}"
             )
             result = run_gensfm_pipeline(config=config, logger=chunk.logger)
             chunk.logger.info(

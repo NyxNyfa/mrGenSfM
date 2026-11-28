@@ -34,26 +34,26 @@ cloud = [
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["meshroom*", "gensfm_core*", "scripts*"]
+include = ["meshroom*", "gensfm_core*", "gensfm_native*", "scripts*"]
 
 [tool.meshroom.plugin]
 name = "mrGenSfM"
-version = "1.0.0"
+version = "5.0.0"
 publisher = "Meshroom Community"
-requirements = "Cloud API (Any OS/Laptop) or NVIDIA GPU with WSL2/Docker/CUDA 12.0+ for Local mode"
+requirements = "Native Windows (Zero WSL, Zero nvcc): NVIDIA GPU >=4GB for High Quality profile, or CPU+RAM only for Lite ONNX profile"
 license = "MPL-2.0"
 category = "Sparse Reconstruction / AI"
 nodes = ["meshroom.genSfm.GenSfM"]
-templates = ["meshroom/genSfm.mg"]
+templates = ["meshroom/GenSfM.mg"]
 
 [tool.meshroom.plugin.env]
+SPARSE_BACKEND = "pytorch"
 ATTN_BACKEND = "sdpa"
 ATTN_BACKEND_WITH_ATTN_BIAS = "sdpa"
-SPCONV_ALGO = "native"
 PYTORCH_CUDA_ALLOC_CONF = "expandable_segments:True"
 
 [tool.meshroom.environment]
+SPARSE_BACKEND = "pytorch"
 ATTN_BACKEND = "sdpa"
 ATTN_BACKEND_WITH_ATTN_BIAS = "sdpa"
-SPCONV_ALGO = "native"
 PYTORCH_CUDA_ALLOC_CONF = "expandable_segments:True"

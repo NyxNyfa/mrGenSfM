@@ -19,7 +19,7 @@
             "inputs": {},
             "internalInputs": {
                 "invalidation": "",
-                "comment": "Select 2 to 4 uncalibrated object photos from random viewpoints.",
+                "comment": "Drop 2 to 4 uncalibrated object photos from random viewpoints.",
                 "label": "CameraInit",
                 "color": ""
             }
@@ -33,12 +33,13 @@
             "inputs": {
                 "input": "{CameraInit_1.output}",
                 "maskingStrategy": "auto_rembg",
-                "executionBackend": "local_wsl_gpu",
-                "lowVramMode": true
+                "gpuProfile": "auto",
+                "steps": 25,
+                "optimizeTexture": true
             },
             "internalInputs": {
                 "invalidation": "",
-                "comment": "AI Core Reconstructor: Generates complete 360-degree textured mesh, Gaussian splats, and camera poses with built-in AI background removal.",
+                "comment": "AI Core Reconstructor: Auto-selects Windows or Linux Native GPU engine and High/Low VRAM mode.",
                 "label": "GenSfM",
                 "color": "#2b7bba"
             }
@@ -62,7 +63,7 @@
             },
             "internalInputs": {
                 "invalidation": "",
-                "comment": "Publisher: Exports 360-degree Textured Mesh (OBJ+MTL+PNG), Binary GLB, 3D Gaussian Splats (PLY), and SfMData.",
+                "comment": "Exports 360-degree Textured Mesh (OBJ+MTL+PNG), Binary GLB, 3D Gaussian Splats (PLY), and SfMData.",
                 "label": "Publish_Outputs",
                 "color": "#9467bd"
             }

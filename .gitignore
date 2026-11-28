@@ -27,8 +27,14 @@ Desktop.ini
 $RECYCLE.BIN/
 .DS_Store
 
-# Temporary outputs
+# Temporary outputs & native runtime caches
 tmp/
 temp/
 output/
+.tools/
+models/
+dist/
+MeshroomCache/
+**/MeshroomCache/
+
 

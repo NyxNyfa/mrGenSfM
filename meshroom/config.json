@@ -1,28 +1,18 @@
 [
     {
-        "key": "GENSFM_REPO_PATH",
-        "type": "string",
-        "value": "D:/Meshroom/GenSfm"
+        "key": "GENSFM_MODELS_DIR",
+        "type": "path",
+        "value": "../models"
     },
     {
-        "key": "GENSFM_CLOUD_URL",
-        "type": "string",
-        "value": "http://127.0.0.1:8000"
+        "key": "GENSFM_LITE_MODEL_DIR",
+        "type": "path",
+        "value": "../models/gensfm_lite_v1"
     },
     {
-        "key": "GENSFM_DEFAULT_ENDPOINT",
+        "key": "SPARSE_BACKEND",
         "type": "string",
-        "value": "http://127.0.0.1:8000"
-    },
-    {
-        "key": "GENSFM_WSL_DISTRO",
-        "type": "string",
-        "value": "Ubuntu"
-    },
-    {
-        "key": "GENSFM_WSL_CONDA_ENV",
-        "type": "string",
-        "value": "gensfm"
+        "value": "pytorch"
     },
     {
         "key": "ATTN_BACKEND",
@@ -35,11 +25,6 @@
         "value": "sdpa"
     },
     {
-        "key": "SPCONV_ALGO",
-        "type": "string",
-        "value": "native"
-    },
-    {
         "key": "PYTORCH_CUDA_ALLOC_CONF",
         "type": "string",
         "value": "expandable_segments:True"
@@ -47,6 +32,6 @@
     {
         "key": "GENSFM_DEFAULT_TEMPLATE",
         "type": "string",
-        "value": "genSfm"
+        "value": "GenSfM"
     }
 ]

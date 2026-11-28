@@ -401,26 +401,73 @@ def _is_rembg_available_locally() -> bool:
         return False
 
 
-def _run_ai_masking_wsl(
+def _run_ai_masking_plugin_venv(
     image_paths: Sequence[Path],
     output_masks_dir: Path,
     model_name: str = "u2net",
     logger: Optional[logging.Logger] = None,
 ) -> bool:
     """
-    Execute AI foreground segmentation (rembg / U2-Net / BiRefNet) inside WSL2's Python environment.
-    Provides a seamless bridge when Meshroom runs on Windows without native ML packages.
+    Execute AI foreground segmentation (`rembg`) natively inside `<plugin_root>/venv/Scripts/python.exe`
+    on Windows (Zero WSL).
     """
-    import shutil
-
-    wsl_exe = shutil.which("wsl.exe") or shutil.which("wsl")
-    if not wsl_exe:
+    plugin_root = Path(__file__).resolve().parents[1]
+    venv_py = None
+    for cand in (plugin_root / "venv" / "Scripts" / "python.exe", plugin_root / "venv" / "bin" / "python"):
+        if cand.is_file():
+            venv_py = cand.resolve()
+            break
+    if venv_py is None:
         return False
 
+    output_masks_dir = Path(output_masks_dir).resolve()
+    output_masks_dir.mkdir(parents=True, exist_ok=True)
+    img_strs = [str(Path(p).resolve()) for p in image_paths]
+
+    py_code = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from PIL import Image\n"
+        "import rembg\n"
+        f"model_name = {json.dumps(model_name)}\n"
+        f"out_dir = Path({json.dumps(str(output_masks_dir))})\n"
+        f"img_paths = {json.dumps(img_strs)}\n"
+        "session = rembg.new_session(model_name)\n"
+        "for p_str in img_paths:\n"
+        "    p = Path(p_str)\n"
+        "    with Image.open(p) as im:\n"
+        "        out = rembg.remove(im, session=session).convert('RGBA')\n"
+        "    out.getchannel('A').save(out_dir / f'mask_{p.stem}.png')\n"
+        "    out.save(out_dir / f'rgba_{p.stem}.png')\n"
+    )
     try:
-        from gensfm_core.wsl_docker_bridge import windows_to_wsl_path
-    except ImportError:
+        if logger:
+            logger.info(f"Executing native Windows AI background removal ({model_name}) via plugin venv...")
+        proc = subprocess.run(
+            [str(venv_py), "-c", py_code],
+            capture_output=True,
+            text=True,
+            timeout=180,
+        )
+        if proc.returncode == 0:
+            return True
+        if logger:
+            logger.warning(f"Native plugin venv rembg returned code {proc.returncode}: {proc.stderr.strip()}")
         return False
+    except Exception as exc:
+        if logger:
+            logger.warning(f"Native plugin venv rembg execution failed ({exc}).")
+        return False
+
+
+def _run_ai_masking_wsl(
+    image_paths: Sequence[Path],
+    output_masks_dir: Path,
+    model_name: str = "u2net",
+    logger: Optional[logging.Logger] = None,
+) -> bool:
+    """Deprecated WSL masking hook (native OS plugin venv handles rembg directly)."""
+    return False
 
     output_masks_dir = Path(output_masks_dir).resolve()
     output_masks_dir.mkdir(parents=True, exist_ok=True)
@@ -649,6 +696,7 @@ def prepare_masked_views(
     input_masks_folder: str = "",
     crop_ratio: float = 1.2,
     target_resolution: int = 518,
+    allow_wsl_fallback: bool = False,
     logger: Optional[logging.Logger] = None,
 ) -> List[PreparedViewRecord]:
     """
@@ -662,16 +710,18 @@ def prepare_masked_views(
     output_dir.mkdir(parents=True, exist_ok=True)
     masks_dir = Path(input_masks_folder).resolve() if input_masks_folder.strip() else None
 
-    # Automatic AI Masking Bridge:
-    # If no external mask folder is provided and AI background removal is requested,
-    # check if rembg is available locally. If not (e.g. running inside Windows Meshroom),
-    # automatically execute AI rembg (U2-Net / BiRefNet) inside WSL2's Python environment.
+    # Automatic Native-First AI Masking Bridge:
+    # 1) Try local in-process rembg
+    # 2) Try native plugin venv rembg (Zero WSL)
+    # 3) Only fall back to WSL if explicitly enabled (`allow_wsl_fallback=True`)
     if masks_dir is None and masking_mode in ("auto_rembg", "auto_birefnet"):
         if not _is_rembg_available_locally():
             ai_cache_dir = output_dir / "ai_masks"
             raw_paths = [v.image_path for v in views]
             model_type = "birefnet-general" if masking_mode == "auto_birefnet" else "u2net"
-            if _run_ai_masking_wsl(raw_paths, ai_cache_dir, model_name=model_type, logger=logger):
+            if _run_ai_masking_plugin_venv(raw_paths, ai_cache_dir, model_name=model_type, logger=logger):
+                masks_dir = ai_cache_dir
+            elif allow_wsl_fallback and _run_ai_masking_wsl(raw_paths, ai_cache_dir, model_name=model_type, logger=logger):
                 masks_dir = ai_cache_dir
 
     prepared: List[PreparedViewRecord] = []

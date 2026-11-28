@@ -1,45 +1,33 @@
 """
-Main Dual-Engine Reconstruction Orchestrator & CLI Dispatcher for mrGenSfM.
+Main OS-Aware GPU Reconstruction Orchestrator & CLI Dispatcher for mrGenSfM.
 
-Coordinates:
-1. Input SfMData / image folder loading & smart 2-4 view selection
-2. Foreground RGBA segmentation & crop padding (`masking.py`)
-3. Dual Reconstruction Engine execution:
-   - Engine 1 (`gensfm_diffusion`): Local WSL2 GPU Bridge (with Low-VRAM offloading),
-     Local Docker GPU, Local Venv, or 3D Cloud AI Server
-   - Engine 2 (`llm_guided_sfm`): Multimodal LLM Pose Estimation (Gemini / GPT / Claude)
-     + Multi-View 3D Visual Hull & Normal-Weighted Texture Baking
-4. Standardization of Meshroom 2D & 3D Viewer outputs:
-   - `mesh.glb` -> `mesh.obj` + `mesh.mtl` + `mesh_texture.png`
-   - `gaussian.ply`
-   - `cameras.json` -> `sfmData.sfm` & `sfmData.abc` (via `pyalicevision` / `aliceVision_convertSfMFormat`)
-   - `input-rgba-*.png`, `reprojection-*.png`, `mask_<VIEW_ID>.png`, `reprojection_<VIEW_ID>.png`
+Automatically selects the native GPU engine matching the user's operating system:
+  - Windows -> WindowsNativeEngine (Zero WSL, Zero Docker, Zero nvcc, Pure-PyTorch SparseConv3d + ModernGL WGL)
+  - Linux   -> LinuxNativeEngine   (Native Linux CUDA / Pure-PyTorch SparseConv3d + ModernGL EGL)
+
+Supports both High-VRAM (>=10 GB) and Low-VRAM (4-8 GB) NVIDIA GPUs via `gpu_profile`:
+  - auto (default): auto-detects VRAM and selects `high_vram` or `low_vram`
+  - high_vram:      full GPU-resident execution + CUDA FlexiCubes
+  - low_vram:       sequential Stage 1/2 CPU-GPU offloading + chunked GroupNorm + CPU FlexiCubes
 """
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional
 
-from PIL import Image
-
 from gensfm_core.camera_converter import (
     convert_cameras_json_to_sfm,
     synthesize_dense_views_and_sfm,
 )
-from gensfm_core.cloud_client import run_gensfm_cloud_api
-from gensfm_core.env_bootstrap import bootstrap_environment, resolve_api_key, resolve_endpoint_url
-from gensfm_core.llm_sfm_engine import run_llm_guided_sfm
+from gensfm_core.engines import get_os_engine
+from gensfm_core.env_bootstrap import bootstrap_environment
 from gensfm_core.masking import PreparedViewRecord, load_input_views, prepare_masked_views, select_views
-from gensfm_core.mesh_converter import _parse_glb_native, convert_glb_to_obj
-from gensfm_core.wsl_docker_bridge import (
-    run_gensfm_via_docker,
-    run_gensfm_via_local_venv,
-    run_gensfm_via_wsl,
-)
+from gensfm_core.mesh_converter import convert_glb_to_obj
 
 
 @dataclass
@@ -48,22 +36,15 @@ class GenSfMRunnerConfig:
 
     input_path: str
     output_dir: str
-    engine_type: str = "gensfm_diffusion"
-    execution_mode: str = "cloud_api"
-    ai_provider: str = "gemini"
-    ai_model_name: str = "gemini-3.8-flash"
+    gpu_profile: str = "auto"
     masking_mode: str = "auto_rembg"
     input_masks_folder: str = ""
     view_selection_mode: str = "all_up_to_4"
     selected_view_indices: str = "0,1,2,3"
-    low_vram_mode: bool = True
     optimize_texture: bool = True
     seed: int = 1
     steps: int = 25
     generate_synthetic_views: int = 24
-    cloud_endpoint_url: str = ""
-    cloud_api_key: str = ""
-    cloud_timeout_sec: int = 300
     pretrained_model: str = "dotblue/GenSfm"
     stage1_checkpoint: str = ""
     stage2_checkpoint: str = ""
@@ -95,8 +76,8 @@ def _sync_active_view_outputs(
 ) -> List[Path]:
     """
     Ensure `reprojection-{i:02d}.png` and `reprojection_<VIEW_ID>.png` both exist in output_dir,
-    and patch `cameras.json`'s `intrinsics_source` if a native backend ran on pre-cropped RGBA inputs
-    so that AliceVision SfMData intrinsics match the original CameraInit source images.
+    and patch `cameras.json`'s `intrinsics_source` so AliceVision SfMData intrinsics match
+    the original CameraInit source images.
     """
     reproj_paths: List[Path] = []
     for idx, pv in enumerate(prepared_views):
@@ -107,27 +88,25 @@ def _sync_active_view_outputs(
         elif view_reproj.is_file() and not seq_reproj.is_file():
             shutil.copy2(view_reproj, seq_reproj)
         elif not seq_reproj.is_file() and not view_reproj.is_file():
-            # Fallback copy from conditioned RGB input if backend did not render reprojections
             shutil.copy2(pv.rgb_cond_path, seq_reproj)
             shutil.copy2(pv.rgb_cond_path, view_reproj)
         reproj_paths.append(seq_reproj)
 
     if cameras_json_path is not None and cameras_json_path.is_file():
-        import json
-        import numpy as np
-        from gensfm_core.llm_sfm_engine import compute_source_intrinsics
-
         try:
             cam_data = json.loads(cameras_json_path.read_text(encoding="utf-8"))
-            raw_k = cam_data.get("intrinsics", [])
-            if isinstance(raw_k, list) and len(raw_k) == len(prepared_views):
-                k_arrays = [np.asarray(k, dtype=np.float64) for k in raw_k]
-                cam_data["intrinsics_source"] = compute_source_intrinsics(k_arrays, prepared_views)
+            intr_list = cam_data.get("intrinsics", [])
+            if len(intr_list) == len(prepared_views):
+                import numpy as np
+                from gensfm_core.camera_converter import compute_source_intrinsics
+
+                cam_data["intrinsics_source"] = compute_source_intrinsics(
+                    [np.asarray(k, dtype=np.float64) for k in intr_list],
+                    prepared_views,
+                )
                 cameras_json_path.write_text(json.dumps(cam_data, indent=2) + "\n", encoding="utf-8")
-        except Exception as sync_exc:
-            logging.getLogger(__name__).debug(
-                f"Skipped intrinsics_source synchronization for {cameras_json_path}: {sync_exc}"
-            )
+        except Exception:
+            pass
 
     return reproj_paths
 
@@ -136,9 +115,7 @@ def run_gensfm_pipeline(
     config: GenSfMRunnerConfig,
     logger: Optional[logging.Logger] = None,
 ) -> GenSfMRunnerResult:
-    """
-    Execute the end-to-end mrGenSfM single-node workflow.
-    """
+    """Execute the end-to-end mrGenSfM single-node GPU workflow for the current OS."""
     if logger is None:
         logger = logging.getLogger("mrGenSfM")
 
@@ -161,107 +138,37 @@ def run_gensfm_pipeline(
         f"{[v.image_path.name for v in selected_views]}"
     )
 
-    # 2. Foreground masking & safe crop preparation
+    # 2. Foreground masking & safe crop preparation (native OS plugin venv)
     prepared_views = prepare_masked_views(
         views=selected_views,
         output_dir=output_dir,
         masking_mode=config.masking_mode,
         input_masks_folder=config.input_masks_folder,
+        allow_wsl_fallback=False,
         logger=logger,
     )
     rgba_paths = [pv.rgba_path for pv in prepared_views]
 
-    # 3. Dispatch to selected Reconstruction Engine
-    if config.engine_type == "llm_guided_sfm":
-        api_key = resolve_api_key(config.ai_provider, config.cloud_api_key)
-        logger.info(
-            f"Running LLM-Guided Sparse SfM + Visual Hull Engine (provider={config.ai_provider}, model={config.ai_model_name})..."
-        )
-        run_llm_guided_sfm(
-            prepared_views=prepared_views,
-            output_dir=output_dir,
-            ai_provider=config.ai_provider,
-            ai_model_name=config.ai_model_name,
-            api_key=api_key,
-            seed=config.seed,
-            logger=logger,
-        )
-    else:
-        # Native GenSfM 3D Diffusion Engine (WSL2 GPU / Docker / Local Venv)
-        if config.execution_mode == "local_wsl_gpu":
-            run_gensfm_via_wsl(
-                image_paths=rgba_paths,
-                output_dir=output_dir,
-                pretrained_model=config.pretrained_model,
-                stage1_checkpoint=config.stage1_checkpoint,
-                stage2_checkpoint=config.stage2_checkpoint,
-                seed=config.seed,
-                steps=config.steps,
-                low_vram_mode=config.low_vram_mode,
-                remove_background=False,
-                logger=logger,
-            )
-        elif config.execution_mode == "local_docker":
-            run_gensfm_via_docker(
-                image_paths=rgba_paths,
-                output_dir=output_dir,
-                pretrained_model=config.pretrained_model,
-                stage1_checkpoint=config.stage1_checkpoint,
-                stage2_checkpoint=config.stage2_checkpoint,
-                seed=config.seed,
-                steps=config.steps,
-                low_vram_mode=config.low_vram_mode,
-                optimize_texture=config.optimize_texture,
-                remove_background=False,
-                logger=logger,
-            )
-        elif config.execution_mode == "local_venv":
-            run_gensfm_via_local_venv(
-                image_paths=rgba_paths,
-                output_dir=output_dir,
-                pretrained_model=config.pretrained_model,
-                stage1_checkpoint=config.stage1_checkpoint,
-                stage2_checkpoint=config.stage2_checkpoint,
-                seed=config.seed,
-                steps=config.steps,
-                low_vram_mode=config.low_vram_mode,
-                optimize_texture=config.optimize_texture,
-                remove_background=False,
-                logger=logger,
-            )
-        elif config.execution_mode == "cloud_api":
-            api_key = resolve_api_key(config.ai_provider, config.cloud_api_key)
-            endpoint_url = resolve_endpoint_url(config.cloud_endpoint_url)
-            run_gensfm_cloud_api(
-                image_paths=rgba_paths,
-                output_dir=output_dir,
-                endpoint_url=endpoint_url,
-                api_key=api_key,
-                provider=config.ai_provider,
-                model_name=config.pretrained_model,
-                seed=config.seed,
-                steps=config.steps,
-                remove_background=(config.masking_mode == "auto_rembg"),
-                timeout_sec=config.cloud_timeout_sec,
-                logger=logger,
-            )
-        else:
-            # Default to local_wsl_gpu
-            run_gensfm_via_wsl(
-                image_paths=rgba_paths,
-                output_dir=output_dir,
-                pretrained_model=config.pretrained_model,
-                stage1_checkpoint=config.stage1_checkpoint,
-                stage2_checkpoint=config.stage2_checkpoint,
-                seed=config.seed,
-                steps=config.steps,
-                low_vram_mode=config.low_vram_mode,
-                optimize_texture=config.optimize_texture,
-                remove_background=False,
-                logger=logger,
-            )
+    # 3. Dispatch automatically to the OS-native GPU engine (Windows or Linux)
+    engine = get_os_engine()
+    logger.info(
+        f"Using OS-native engine '{engine.engine_tag}' (os={engine.os_name}, gpu_profile={config.gpu_profile})"
+    )
+    engine.run(
+        image_paths=rgba_paths,
+        output_dir=output_dir,
+        pretrained_model=config.pretrained_model,
+        stage1_checkpoint=config.stage1_checkpoint,
+        stage2_checkpoint=config.stage2_checkpoint,
+        seed=config.seed,
+        steps=config.steps,
+        gpu_profile=config.gpu_profile,
+        optimize_texture=config.optimize_texture,
+        remove_background=False,
+        logger=logger,
+    )
 
-    # 4. Ensure mesh.obj + mesh.mtl + mesh_texture.png exist for Meshroom's 3D Viewer
+    # 4. Standardize Meshroom 3D & 2D outputs (mesh.obj + mesh.mtl + mesh_texture.png)
     mesh_glb_path = output_dir / "mesh.glb"
     mesh_obj_path = output_dir / "mesh.obj"
     gaussian_ply_path = output_dir / "gaussian.ply"
@@ -272,14 +179,12 @@ def run_gensfm_pipeline(
 
     reproj_paths = _sync_active_view_outputs(prepared_views, output_dir, cameras_json_path=cameras_json_path)
 
-    # 5. Convert cameras.json -> AliceVision sfmData.sfm and sfmData.abc (with RGB landmarks)
+    # 5. Convert cameras.json -> AliceVision sfmData.sfm and sfmData.abc
     sfm_json_path: Optional[Path] = None
     sfm_abc_path: Optional[Path] = None
     sfm_dense_abc_path: Optional[Path] = None
     synthetic_view_paths: List[Path] = []
     if config.export_alicevision_sfm and cameras_json_path.is_file():
-        import numpy as np
-
         sfm_json_path, sfm_abc_path = convert_cameras_json_to_sfm(
             cameras_json_path=cameras_json_path,
             views=selected_views,
@@ -291,7 +196,7 @@ def run_gensfm_pipeline(
             logger=logger,
         )
 
-        # 6. Path 2 Integration: Sparse-to-Dense View Synthesis (generateSyntheticViews)
+        # 6. Sparse-to-Dense View Synthesis for downstream MVS nodes
         if config.generate_synthetic_views > 0 and mesh_glb_path.is_file():
             _, sfm_dense_abc_path, synthetic_view_paths = synthesize_dense_views_and_sfm(
                 mesh_glb_path=mesh_glb_path,
@@ -323,29 +228,23 @@ def run_gensfm_pipeline(
 
 
 def main(argv: Optional[List[str]] = None) -> None:
-    parser = argparse.ArgumentParser(description="mrGenSfM CLI Runner for AliceVision Meshroom")
+    parser = argparse.ArgumentParser(description="mrGenSfM Native OS GPU Runner for AliceVision Meshroom")
     parser.add_argument("--input", required=True, help="Input SfMData (.sfm/.abc) or image directory")
     parser.add_argument("--output-dir", required=True, help="Output cache directory")
-    parser.add_argument("--engine-type", default="gensfm_diffusion", choices=["gensfm_diffusion", "llm_guided_sfm"])
     parser.add_argument(
-        "--execution-mode",
-        default="cloud_api",
-        choices=["cloud_api", "local_wsl_gpu", "local_docker", "local_venv"],
+        "--gpu-profile",
+        default="auto",
+        choices=["auto", "high_vram", "low_vram"],
     )
-    parser.add_argument("--ai-provider", default="gemini")
-    parser.add_argument("--ai-model-name", default="gemini-3.8-flash")
     parser.add_argument("--masking-mode", default="auto_rembg")
     parser.add_argument("--input-masks", default="")
     parser.add_argument("--view-selection-mode", default="all_up_to_4")
     parser.add_argument("--selected-view-indices", default="0,1,2,3")
-    parser.add_argument("--low-vram", action="store_true", default=True)
     parser.add_argument("--optimize-texture", action="store_true", default=True)
     parser.add_argument("--fast-texture", dest="optimize_texture", action="store_false")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--steps", type=int, default=25)
     parser.add_argument("--generate-synthetic-views", type=int, default=24)
-    parser.add_argument("--cloud-endpoint-url", default="")
-    parser.add_argument("--cloud-timeout-sec", type=int, default=300)
     parser.add_argument("--pretrained", default="dotblue/GenSfm")
     parser.add_argument("--stage1", default="")
     parser.add_argument("--stage2", default="")
@@ -355,21 +254,15 @@ def main(argv: Optional[List[str]] = None) -> None:
     cfg = GenSfMRunnerConfig(
         input_path=args.input,
         output_dir=args.output_dir,
-        engine_type=args.engine_type,
-        execution_mode=args.execution_mode,
-        ai_provider=args.ai_provider,
-        ai_model_name=args.ai_model_name,
+        gpu_profile=args.gpu_profile,
         masking_mode=args.masking_mode,
         input_masks_folder=args.input_masks,
         view_selection_mode=args.view_selection_mode,
         selected_view_indices=args.selected_view_indices,
-        low_vram_mode=args.low_vram,
         optimize_texture=args.optimize_texture,
         seed=args.seed,
         steps=args.steps,
         generate_synthetic_views=args.generate_synthetic_views,
-        cloud_endpoint_url=args.cloud_endpoint_url,
-        cloud_timeout_sec=args.cloud_timeout_sec,
         pretrained_model=args.pretrained,
         stage1_checkpoint=args.stage1,
         stage2_checkpoint=args.stage2,
