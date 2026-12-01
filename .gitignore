@@ -32,7 +32,7 @@ tmp/
 temp/
 output/
 .tools/
-models/
+/models/
 dist/
 MeshroomCache/
 **/MeshroomCache/

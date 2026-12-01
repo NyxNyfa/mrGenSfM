@@ -8,6 +8,7 @@ pure headless OpenGL via `moderngl` (prebuilt binary wheel on Windows, ZERO `nvc
 from __future__ import annotations
 
 import math
+import sys
 import threading
 from typing import Any, Dict, List, Optional, Tuple, Union
 
@@ -133,7 +134,13 @@ class ModernGLContextManager:
                 "moderngl is required for Native Windows GPU rendering without nvcc. "
                 "Install it with: pip install moderngl"
             )
-        self.ctx = moderngl.create_standalone_context()
+        if sys.platform.startswith("linux"):
+            try:
+                self.ctx = moderngl.create_standalone_context(backend="egl")
+            except Exception:
+                self.ctx = moderngl.create_standalone_context()
+        else:
+            self.ctx = moderngl.create_standalone_context()
         self.prog_rast = self.ctx.program(vertex_shader=_VERT_MESH_RAST, fragment_shader=_FRAG_MESH_RAST)
         self.prog_tex = self.ctx.program(vertex_shader=_VERT_MESH_TEX, fragment_shader=_FRAG_MESH_TEX)
         self.prog_gs = self.ctx.program(vertex_shader=_VERT_3DGS, fragment_shader=_FRAG_3DGS)

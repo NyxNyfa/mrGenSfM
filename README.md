@@ -46,18 +46,35 @@ flowchart LR
 
 ---
 
+## Benchmark Results & Showcase
+
+Evaluated on a consumer **4 GB NVIDIA GeForce RTX 3050 Laptop GPU** across **7 objects** (2 real-world physical artworks — *Arca Durga* at Museum Ranggawarsita and *The Wanderer* at Semarang Contemporary Art Gallery — plus all 5 official `dotb1ue/GenSfm` benchmark objects) and verified via controlled **same-GPU equivalence** on a **15 GB Colab Tesla T4**:
+
+<div align="center">
+  <img src="docs/benchmark_showcase.png" alt="mrGenSfM Complete 7-Object Benchmark Comparison" width="100%"/>
+</div>
+
+| Configuration | GPU | Peak Alloc / NVML VRAM | Outcome | Pose / Geometry Fidelity |
+| :--- | :--- | :--- | :--- | :--- |
+| **`mrGenSfM` Windows Native** (`Pure-PyTorch + ModernGL WGL`) | RTX 3050 (4 GB) | **3,168 / 3,501–3,516 MiB** | **7/7 PASS (100%)** | `ΔR = 0.01°–0.12°`, `F@0.05 = 100%` vs WSL2 |
+| **`mrGenSfM` Linux / WSL2** (`spconv + nvdiffrast`) | RTX 3050 (4 GB) | **3,337 / 3,558 MiB** | **7/7 PASS (100%)** | Held-Out IoU `79.4%` (*Arca Durga*) / `87.1%` (*The Wanderer*) |
+| **Unmodified Monolithic `dotb1ue/GenSfm`** | RTX 3050 (4 GB) | 3,035 / 3,739 MiB | **CUDA OOM (Stage 1)** | Fails during 7-module load |
+| **Same-GPU Equivalence (`4-Pillar` vs `Monolithic`)** | Tesla T4 (15 GB) | **3,168 vs 10,527 MiB (`-69.9%`)** | **5/5 PASS (100%)** | **`ΔR = 0.00°, Δt = 0.00°, F@0.05 = 100.0%`** |
+
+---
+
 ## Installation
 
 ### 1. Clone into Meshroom Plugins Folder
 
 **Windows (PowerShell):**
 ```powershell
-git clone https://github.com/<your-org>/mrGenSfM.git "D:\Meshroom\Meshroom-2025.1.0\plugins\mrGenSfM"
+git clone https://github.com/NyxNyfa/mrGenSfM.git "D:\Meshroom\Meshroom-2025.1.0\plugins\mrGenSfM"
 ```
 
 **Linux (Bash):**
 ```bash
-git clone https://github.com/<your-org>/mrGenSfM.git "/path/to/Meshroom-2025.1.0/plugins/mrGenSfM"
+git clone https://github.com/NyxNyfa/mrGenSfM.git "/path/to/Meshroom-2025.1.0/plugins/mrGenSfM"
 ```
 
 > **Important (Windows):** Keep your Meshroom project (`.mg`) and input images in folder paths **without spaces** (e.g., `D:\Meshroom\projects\wagon.mg`).
@@ -110,4 +127,4 @@ Every execution generates complete Meshroom & 3D DCC assets:
 
 ## License
 
-Plugin wrapper and native OS engines are licensed under **MPL-2.0** ([LICENSE](LICENSE)). Vendored `trellis` inference modules under `gensfm_native/trellis/` retain their upstream **MIT License** ([THIRD_PARTY_LICENSES.md](gensfm_native/THIRD_PARTY_LICENSES.md)).
+Plugin wrapper and native OS engines are licensed under **MPL-2.0** ([LICENSE](LICENSE)). Vendored `trellis` inference modules under `gensfm_native/trellis/` retain their upstream **MIT License** ([THIRD_PARTY_GENSFM.md](gensfm_native/THIRD_PARTY_GENSFM.md)).
